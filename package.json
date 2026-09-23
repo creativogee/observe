@@ -1,6 +1,6 @@
 {
   "name": "@crudmates/observe",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "NestJS 12 observability SDK - OpenTelemetry traces, metrics and logs over OTLP",
   "license": "MIT",
   "sideEffects": true,

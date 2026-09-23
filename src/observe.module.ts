@@ -19,12 +19,28 @@ const MISSING_ASYNC_OPTIONS_PROVIDER =
   'ObserveModule.forRootAsync() requires one of "useFactory", "useClass" or "useExisting".';
 
 const SKIPPED_CONSTRUCTOR_NAMES = new Set([
+  // This package's own agents: instrumenting the instrumentation is noise.
   "HttpObserveAgentService",
   "RpcObserveAgentService",
   "QueueObserveAgentService",
   "ScheduleObserveAgentService",
   "ObserveShutdownService",
   "ObserveMetrics",
+
+  /*
+   * Nest framework internals whose methods are metadata lookups rather than
+   * work. `Reflector` alone produced twelve sub-millisecond spans on a single
+   * login in production - every guard, interceptor and pipe consults it
+   * several times per request. They crowd out the application spans you
+   * opened the trace to read, and none of them can tell you anything a
+   * profiler could not.
+   *
+   * Matched by constructor name, which is a heuristic: an application class
+   * that happens to share one of these names is skipped too. Rename it, or
+   * instrument it explicitly, if that ever bites.
+   */
+  "Reflector",
+  "ThrottlerStorageService",
 ]);
 
 export function createObserveModule(options: CreateObserveModuleOptions = {}) {

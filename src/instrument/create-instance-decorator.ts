@@ -1,4 +1,4 @@
-import { context, SpanStatusCode, trace } from "@opentelemetry/api";
+import { context, SpanStatusCode, trace, type Span } from "@opentelemetry/api";
 
 /** Stand-in class name for standalone functions, which have no enclosing class. */
 const STANDALONE_FUNCTION_LABEL = "Function";
@@ -15,6 +15,64 @@ interface TracedCallSpec {
 
   call: (thisArg: unknown, args: unknown[]) => unknown;
   callUntraced: (thisArg: unknown, args: unknown[]) => unknown;
+}
+
+/**
+ * The HTTP status an error carries, if any.
+ *
+ * Nest's `HttpException` exposes `getStatus()`; other libraries use `status`
+ * or `statusCode`. Reading it lets an expected client error be told apart
+ * from a genuine fault.
+ */
+function httpStatusOf(err: unknown): number | undefined {
+  if (typeof err !== "object" || err === null) {
+    return undefined;
+  }
+  const candidate = err as {
+    getStatus?: () => unknown;
+    status?: unknown;
+    statusCode?: unknown;
+  };
+  try {
+    if (typeof candidate.getStatus === "function") {
+      const status = candidate.getStatus();
+      if (typeof status === "number") {
+        return status;
+      }
+    }
+  } catch {
+    // A throwing getStatus() tells us nothing; fall through to the fields.
+  }
+  if (typeof candidate.status === "number") {
+    return candidate.status;
+  }
+  if (typeof candidate.statusCode === "number") {
+    return candidate.statusCode;
+  }
+  return undefined;
+}
+
+/**
+ * Records the exception, and marks the span ERROR only for genuine faults.
+ *
+ * An error carrying a 4xx is the application working: a wrong password, a
+ * validation failure, a missing record. Marking those ERROR has two costs
+ * that compound at scale - the collector's `errors-always` tail-sampling
+ * policy keeps every one of them at 100%, and `span_metrics` counts them in
+ * the error rate, so RED dashboards show a permanent non-zero error rate that
+ * nobody can act on.
+ *
+ * This mirrors what the HTTP agent already does for server spans, which are
+ * only marked ERROR on 5xx, so a trace is now consistent from root to leaf.
+ * The exception event is still recorded either way, so the detail is there
+ * when you open the span.
+ */
+function recordSpanError(span: Span, err: unknown): void {
+  span.recordException(err as Error);
+  const status = httpStatusOf(err);
+  if (status === undefined || status >= 500) {
+    span.setStatus({ code: SpanStatusCode.ERROR });
+  }
 }
 
 function withSpan<T>(className: string, methodName: string, fn: () => T): T {
@@ -35,8 +93,7 @@ function withSpan<T>(className: string, methodName: string, fn: () => T): T {
             return value;
           },
           (err) => {
-            span.recordException(err);
-            span.setStatus({ code: SpanStatusCode.ERROR });
+            recordSpanError(span, err);
             span.end();
             throw err;
           },
@@ -45,8 +102,7 @@ function withSpan<T>(className: string, methodName: string, fn: () => T): T {
       span.end();
       return result;
     } catch (err) {
-      span.recordException(err as Error);
-      span.setStatus({ code: SpanStatusCode.ERROR });
+      recordSpanError(span, err);
       span.end();
       throw err;
     }

@@ -1,4 +1,4 @@
-import { context, trace } from "@opentelemetry/api";
+import { context, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
 import {
   BasicTracerProvider,
@@ -102,5 +102,130 @@ describe("createInstanceDecorator", () => {
         root.end();
       });
     }).not.toThrow();
+  });
+});
+
+describe("span error classification", () => {
+  let exporter: InMemorySpanExporter;
+  let provider: BasicTracerProvider;
+
+  beforeEach(() => {
+    context.disable();
+    trace.disable();
+    const contextManager = new AsyncLocalStorageContextManager();
+    contextManager.enable();
+    context.setGlobalContextManager(contextManager);
+    exporter = new InMemorySpanExporter();
+    provider = new BasicTracerProvider({
+      spanProcessors: [new SimpleSpanProcessor(exporter)],
+    });
+    trace.setGlobalTracerProvider(provider);
+  });
+
+  afterEach(async () => {
+    await provider.shutdown();
+    trace.disable();
+    context.disable();
+  });
+
+  class HttpishError extends Error {
+    constructor(
+      message: string,
+      private readonly code: number,
+    ) {
+      super(message);
+    }
+    getStatus() {
+      return this.code;
+    }
+  }
+
+  class Service {
+    reject(err: Error): Promise<never> {
+      return Promise.reject(err);
+    }
+    throwSync(err: Error): never {
+      throw err;
+    }
+  }
+
+  function instrumented(): Service {
+    const decorator = createInstanceDecorator({
+      skipInstrumentation: () => false,
+    });
+    return decorator(new Service()) as Service;
+  }
+
+  async function statusOfRejection(err: Error) {
+    const svc = instrumented();
+    await trace.getTracer("test").startActiveSpan("root", async (root) => {
+      await svc.reject(err).catch(() => undefined);
+      root.end();
+    });
+    return exporter.getFinishedSpans().find((s) => s.name === "Service.reject")
+      ?.status.code;
+  }
+
+  it("does not mark the span ERROR for a 4xx exception", async () => {
+    // A wrong password is the application working, not a fault. Marking it
+    // ERROR keeps every failed login at 100% through tail sampling and
+    // inflates the RED error rate permanently.
+    expect(await statusOfRejection(new HttpishError("bad password", 401))).toBe(
+      SpanStatusCode.UNSET,
+    );
+  });
+
+  it("marks the span ERROR for a 5xx exception", async () => {
+    expect(await statusOfRejection(new HttpishError("db down", 503))).toBe(
+      SpanStatusCode.ERROR,
+    );
+  });
+
+  it("marks the span ERROR when the error carries no status", async () => {
+    expect(await statusOfRejection(new Error("boom"))).toBe(
+      SpanStatusCode.ERROR,
+    );
+  });
+
+  it("reads a plain `status` property too", async () => {
+    expect(
+      await statusOfRejection(
+        Object.assign(new Error("nope"), { status: 404 }),
+      ),
+    ).toBe(SpanStatusCode.UNSET);
+  });
+
+  it("records the exception regardless of status", async () => {
+    await statusOfRejection(new HttpishError("bad password", 401));
+    const span = exporter
+      .getFinishedSpans()
+      .find((s) => s.name === "Service.reject");
+    // Not flagged as a failure, but the detail is still on the span.
+    expect(span?.events.some((e) => e.name === "exception")).toBe(true);
+  });
+
+  it("applies the same rule to synchronous throws", async () => {
+    const svc = instrumented();
+    trace.getTracer("test").startActiveSpan("root", (root) => {
+      try {
+        svc.throwSync(new HttpishError("bad password", 400));
+      } catch {
+        // expected
+      }
+      root.end();
+    });
+    expect(
+      exporter.getFinishedSpans().find((s) => s.name === "Service.throwSync")
+        ?.status.code,
+    ).toBe(SpanStatusCode.UNSET);
+  });
+
+  it("survives an error whose getStatus() throws", async () => {
+    const hostile = Object.assign(new Error("hostile"), {
+      getStatus() {
+        throw new Error("nope");
+      },
+    });
+    expect(await statusOfRejection(hostile)).toBe(SpanStatusCode.ERROR);
   });
 });

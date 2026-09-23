@@ -97,6 +97,31 @@ Automatic, when the relevant package is installed:
 | Runtime   | Event-loop delay, heap, RSS, GC                                                           |
 | Providers | Per-method spans via the Nest instrument decorator                                        |
 
+## Span status and expected errors
+
+A span is marked ERROR only for a genuine fault. An exception carrying a **4xx** - a wrong password, a validation failure, a missing record - is the application working, so the exception is recorded on the span but its status stays unset. Anything with a 5xx, or no status at all, is marked ERROR.
+
+Status is read from `getStatus()` (Nest's `HttpException`), then `status`, then `statusCode`.
+
+This matters more than it looks. Marking expected failures ERROR means the collector's `errors-always` tail-sampling policy keeps **every one of them** at 100%, and `span_metrics` counts them in the error rate - so RED dashboards show a permanent non-zero error rate that nobody can act on. It also matches what the HTTP agent does for server spans, so a trace is consistent from root to leaf.
+
+## Controlling span volume
+
+Provider methods are instrumented automatically, which is what makes a trace readable without touching application code. Framework internals are the exception: `Reflector` and `ThrottlerStorageService` are skipped by default because their methods are metadata lookups rather than work - `Reflector` alone produced twelve sub-millisecond spans on a single login.
+
+To skip more, pass `skipInstrumentation` to `createObserveModule()`:
+
+```ts
+export const { ObserveModule, ObserveInstrument } = createObserveModule({
+  skipInstrumentation: (instance) =>
+    ["ValidationPipe", "ThrottlerGuard"].includes(
+      (instance as object)?.constructor?.name,
+    ),
+});
+```
+
+It runs alongside the built-in list rather than replacing it, and a throwing predicate is treated as "skip".
+
 ## Logs
 
 Opt in with `OBSERVE_LOGS=true`. The floor is warn+error by default.
