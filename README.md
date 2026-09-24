@@ -56,6 +56,14 @@ export class AppModule {}
 
 Optional `forRoot` fields: `http.ignore` (defaults include `/health`, `/healthz`, `/metrics`, `/ready`, `/live`) and `debug`.
 
+> **A global prefix defeats the default ignore list.** Matching is exact or a path-segment prefix, so with `app.setGlobalPrefix('api')` your health route is `/api/health` and is **not** ignored. A load balancer polling it every few seconds then becomes the overwhelming majority of your traces. Name the real path:
+>
+> ```ts
+> ObserveModule.forRoot({ http: { ignore: ["/api/health"] } });
+> ```
+>
+> The defaults deliberately do not match on suffix: `/patients/:id/health` is a real route in some applications, and silently dropping it would be worse than the noise.
+
 **Extra resource attributes are not a `forRoot` option.** The SDK starts before `forRoot` runs, so set `OTEL_RESOURCE_ATTRIBUTES` in the process environment instead.
 
 ## Configuration

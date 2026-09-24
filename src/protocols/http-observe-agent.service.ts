@@ -8,6 +8,7 @@ import {
 import { HttpAdapterHost } from "@nestjs/core";
 import {
   context,
+  createContextKey,
   propagation,
   SpanKind,
   SpanStatusCode,
@@ -26,6 +27,22 @@ import {
 } from "../utils/default-http-ignore.js";
 
 const OBSERVE_SPAN_KEY = "__observeSpan";
+
+/**
+ * Carries the request's own SERVER span through the active context.
+ *
+ * `setOnRouteTriggered` fires once Nest has matched a route, but it receives
+ * only the method and path - no request. Reading `trace.getSpan(context.active())`
+ * there returns whatever span is active at that moment, which by then is a
+ * child (a guard or interceptor wrapper), not the server span. Renaming that
+ * child produced a second span per request carrying the route template: it
+ * looked like a duplicate in the trace view, left the real server span without
+ * its route, and made collector `span_metrics` count every request twice.
+ *
+ * Keyed lookup instead of the active span, so the rename always lands on the
+ * request's own span however deeply nested the call is by then.
+ */
+const OBSERVE_HTTP_SPAN = createContextKey("@crudmates/observe:http-span");
 
 type HttpRequest = {
   url: string;
@@ -88,7 +105,8 @@ export class HttpObserveAgentService implements OnModuleInit {
     });
     httpAdapter.setOnRouteTriggered?.((requestMethod, route) => {
       const method = RequestMethod[requestMethod];
-      const span = trace.getSpan(context.active());
+      const span = context.active().getValue(OBSERVE_HTTP_SPAN) as
+        Span | undefined;
       span?.updateName(`${method} ${route}`);
       span?.setAttribute(ATTR_HTTP_ROUTE, route);
     });
@@ -114,7 +132,10 @@ export class HttpObserveAgentService implements OnModuleInit {
     response?.once?.("close", () => {
       endSpanIfRecording(span);
     });
-    context.with(trace.setSpan(extracted, span), () => done());
+    const active = trace
+      .setSpan(extracted, span)
+      .setValue(OBSERVE_HTTP_SPAN, span);
+    context.with(active, () => done());
   }
 
   private onResponse(req: HttpRequest, res: HttpResponse): void {

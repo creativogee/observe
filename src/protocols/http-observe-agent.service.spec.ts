@@ -222,6 +222,43 @@ describe("HttpObserveAgentService", () => {
     expect(span.attributes[ATTR_HTTP_ROUTE]).toBe("/orders/:id");
   });
 
+  it("renames the SERVER span even when a child span is active", () => {
+    // Production shape: by the time Nest matches a route, a guard or
+    // interceptor wrapper is the active span. Reading the active span here
+    // renamed that child to "GET /orders/:id" and stamped http.route on it,
+    // producing a second route-bearing span per request - a duplicate in the
+    // trace view, and double-counted requests in collector span_metrics.
+    const fake = createFakeAdapter();
+    new HttpObserveAgentService(
+      { httpAdapter: fake.adapter } as unknown as HttpAdapterHost,
+      {},
+    );
+
+    const req = { url: "/orders/42", method: "GET", headers: {} };
+    fake.onRequest!(req, {}, () => {
+      trace
+        .getTracer("test")
+        .startActiveSpan("AuthGuard.canActivate", (child) => {
+          fake.onRouteTriggered!(RequestMethod.GET, "/orders/:id");
+          child.end();
+        });
+    });
+    fake.onResponse!(req, { statusCode: 200 });
+
+    const spans = exporter.getFinishedSpans();
+    const server = spans.find((sp) => sp.kind === SpanKind.SERVER);
+    const child = spans.find((sp) => sp.name === "AuthGuard.canActivate");
+
+    expect(server?.name).toBe("GET /orders/:id");
+    expect(server?.attributes[ATTR_HTTP_ROUTE]).toBe("/orders/:id");
+    // The child keeps its own identity and carries no route.
+    expect(child).toBeDefined();
+    expect(child?.attributes[ATTR_HTTP_ROUTE]).toBeUndefined();
+    expect(
+      spans.filter((sp) => sp.attributes[ATTR_HTTP_ROUTE] !== undefined),
+    ).toHaveLength(1);
+  });
+
   it("ends the SERVER span on response close when finish never fires", () => {
     const fake = createFakeAdapter();
     new HttpObserveAgentService(
