@@ -162,6 +162,23 @@ describe("loadInstrumentations", () => {
     expect(mocks.UndiciInstrumentation).toHaveBeenCalledTimes(1);
   });
 
+  it("only records pg spans inside an existing trace", () => {
+    mockPeers({
+      http: false,
+      undici: false,
+      pg: true,
+      ioredis: false,
+      redis: false,
+      "@grpc/grpc-js": false,
+    });
+
+    loadInstrumentations();
+
+    expect(mocks.PgInstrumentation).toHaveBeenCalledWith({
+      requireParentSpan: true,
+    });
+  });
+
   it("does not throw if pg is absent and does not warn", () => {
     mockPeers({
       http: true,

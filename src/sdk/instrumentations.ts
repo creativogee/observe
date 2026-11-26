@@ -230,7 +230,11 @@ export function loadInstrumentations(): Instrumentation[] {
   }
 
   if (peerResolvable("pg")) {
-    pushIfConstructed(instrumentations, "pg", () => new PgInstrumentation());
+    pushIfConstructed(
+      instrumentations,
+      "pg",
+      () => new PgInstrumentation({ requireParentSpan: true }),
+    );
   }
 
   if (peerResolvable("ioredis")) {
